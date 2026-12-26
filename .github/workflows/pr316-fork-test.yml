@@ -13,7 +13,7 @@
 # limitations under the License.
 
 name: PR 316 fork checks
-run-name: PR 316 Windows and Linux checks at 20cebaa3
+run-name: PR 316 Windows Paho diagnostic at 20cebaa3
 
 on:
   push:
@@ -30,37 +30,17 @@ env:
 jobs:
   verify:
     if: github.repository == 'wep21/ros-central-registry'
-    name: ${{ matrix.label }}
-    runs-on: ${{ matrix.os }}
+    name: Windows Paho diagnostic
+    runs-on: windows-2025
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Windows ROS tests
-            os: windows-2025
-            suite: ros
-            revision: '20cebaa3213305f6665acfdb659ef7cc5c734fed'
-          - label: Windows Paho BCR
-            os: windows-2025
-            suite: paho
-            revision: '20cebaa3213305f6665acfdb659ef7cc5c734fed'
-          - label: Windows Paho RCR control
-            os: windows-2025
-            suite: paho
-            revision: 'e0ada8da99a7d5c2d37db4953a7d633068e2681e'
-          - label: Linux tooling and Paho
-            os: ubuntu-26.04
-            suite: linux
-            revision: '20cebaa3213305f6665acfdb659ef7cc5c734fed'
     steps:
       - name: Check out source revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ matrix.revision }}
+          ref: 20cebaa3213305f6665acfdb659ef7cc5c734fed
           persist-credentials: false
           fetch-depth: 1
 
@@ -70,51 +50,31 @@ jobs:
           disk-cache: false
           cache-save: false
           bazelrc: |
-            common --repo_contents_cache=${{ runner.os == 'Windows' && 'D:/a/_temp' || runner.temp }}/repo_contents_cache
+            common --repo_contents_cache=D:/a/_temp/repo_contents_cache
             startup --host_jvm_args=-Xmx8g
-            ${{ runner.os == 'Windows' && 'startup --output_user_root=D:/b' || '' }}
+            startup --output_user_root=D:/b
 
       - name: Verify checkout and version pins
         run: |
           git rev-parse HEAD
-          test "$(git rev-parse HEAD)" = '${{ matrix.revision }}'
+          test "$(git rev-parse HEAD)" = '20cebaa3213305f6665acfdb659ef7cc5c734fed'
           grep -E 'name = "(paho.mqtt.c|rules_cc)"' modules/rosdistro/lyrical.2026-10-05.rcr.15/MODULE.bazel
           bazel --version
 
-      - name: Test registry tools
-        if: matrix.suite == 'linux'
-        run: bazel test --nocache_test_results --test_output=errors //...
-
       - name: Prepare workspace
-        id: prepare
         run: bazel run //tools/ci:setup_workspace -- --release=lyrical.2026-10-05.rcr.2 --tmpdir "$RUNNER_TEMP"
 
-      - name: Build Paho C and C++ with the registry settings
-        if: matrix.suite != 'ros'
-        working-directory: workspace
-        run: bazel build --config ci @rosdistro//cc:paho_mqtt_cpp
-
-      - name: Build the MQTT component and node
-        if: matrix.suite != 'ros'
-        working-directory: workspace
-        run: bazel build --config ci @mqtt_client//:mqtt_client_lib @mqtt_client//:mqtt_client
-
-      - name: Execute the bounded vector test on Windows
-        if: matrix.suite == 'ros'
-        working-directory: workspace
-        run: bazel test --config ci --nocache_test_results --test_output=errors @rosidl_runtime_cpp//test:test_bounded_vector
-
-      - name: Link the C++ and Python interfaces and the affected DLLs
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'ros' }}
+      - name: Compile Paho with lean Windows headers
         working-directory: workspace
         run: |
-          bazel build --config ci --keep_going @action_msgs//:cc_shared @action_msgs//:py \
-            @rcl_action//:rcl_action @libstatistics_collector//:libstatistics_collector @rcl_lifecycle//:rcl_lifecycle
+          bazel build --config ci \
+            '--per_file_copt=external/paho[.]mqtt[.]c[^/]*/.*@-DWIN32_LEAN_AND_MEAN' \
+            @rosdistro//cc:paho_mqtt_cpp
 
-      - name: Execute action, lifecycle and statistics tests on Windows
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'ros' }}
+      - name: Link the ROS MQTT component and node with the Windows libraries
         working-directory: workspace
         run: |
-          bazel test --config ci --build_tests_only --keep_going --nocache_test_results \
-            --test_output=errors --test_env=RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
-            @rcl_action//test:all @rcl_lifecycle//test:all @libstatistics_collector//test:all
+          bazel build --config ci \
+            '--per_file_copt=external/paho[.]mqtt[.]c[^/]*/.*@-DWIN32_LEAN_AND_MEAN' \
+            --linkopt=-lcrypt32 --linkopt=-lrpcrt4 \
+            @mqtt_client//:mqtt_client_lib @mqtt_client//:mqtt_client
