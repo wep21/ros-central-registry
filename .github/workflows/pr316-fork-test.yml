@@ -1,0 +1,85 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: PR 316 fork checks
+run-name: PR 316 Windows tf2_py at 4e4463cec
+
+on:
+  push:
+    branches:
+      - ci/pr316-tf2-py-dh2eyaou
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_HOME: ""
+  USE_BAZEL_VERSION: "9.4.0"
+
+jobs:
+  verify:
+    if: github.repository == 'wep21/ros-central-registry'
+    name: Windows tf2_py build and tests
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 4e4463cec7b2d066747c2df5b7210d3ddd3ec727
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@c5acdfb288317d0b5c0bbd7a396a3dc868bb0f86 # 0.19.0
+        with:
+          disk-cache: false
+          cache-save: false
+          bazelrc: |
+            common --repo_contents_cache=D:/a/_temp/repo_contents_cache
+            startup --host_jvm_args=-Xmx8g
+            startup --output_user_root=D:/b
+
+      - name: Prepare the same release as PR 316
+        run: |
+          test "$(git rev-parse HEAD)" = '4e4463cec7b2d066747c2df5b7210d3ddd3ec727'
+          bazel --version
+          bazel run //tools/ci:setup_workspace -- --release=lyrical.2026-10-05.rcr.2 --tmpdir "$RUNNER_TEMP"
+          grep -F 'single_version_override(module_name = "tf2_py", version = "0.45.10-1.rcr.3")' workspace/MODULE.bazel
+
+      - name: Link both CPython extensions
+        working-directory: workspace
+        run: |
+          bazel build --config ci --remote_download_outputs=toplevel @tf2_py//:tf2_py_bindings @tf2_py//:test_tf2_py_bindings
+          python - <<'PYTHON'
+          import pathlib, shutil, subprocess
+          reader = shutil.which("llvm-readobj.exe") or r"C:\Program Files\LLVM\bin\llvm-readobj.exe"
+          for package in ("tf2_py", "test_tf2_py"):
+              pyd = pathlib.Path("bazel-bin/external/tf2_py+") / package / "_tf2_py.pyd"
+              pe = subprocess.check_output([reader, "--coff-imports", "--coff-exports", str(pyd)], text=True)
+              assert "python312.dll" in pe.lower() and "PyInit__tf2_py" in pe and "PyType_GenericAlloc" in pe, pyd
+              print(pyd, "imports python312.dll and exports PyInit__tf2_py")
+          PYTHON
+
+      - name: Run upstream BufferCore tests
+        working-directory: workspace
+        run: bazel test --config ci --build_tests_only --test_output=all --flaky_test_attempts=1 @tf2_py//test:tf2_py_test
+
+      - name: Analyze desktop_full
+        working-directory: workspace
+        if: success() || failure()
+        run: bazel build --nobuild --config ci --config=desktop_full
